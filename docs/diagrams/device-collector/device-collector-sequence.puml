@@ -1,0 +1,18 @@
+@startuml
+actor KafkaBroker
+participant "DeviceService" as DS
+participant "DltService" as DLTS
+participant "PostgresService" as PGS
+participant "AvroDeserializer" as AVRO
+database "PostgreSQL Shard N" as PGN
+
+KafkaBroker -> DS : сообщение в Avro (Device)
+DS -> AVRO : десериализация Avro
+AVRO --> DS : Device DTO
+DS -> PGS : сохранить/обновить устройство (по deviceId)
+PGS -> PGN : ShardingSphere JDBC upsert operation (шард определяется по deviceId)
+alt ошибка сохранения/шардинга
+    DS -> DLTS : отправить в Dead Letter Topic
+end
+DS -> DS : логирование, метрики, определение shard-ключа
+@enduml

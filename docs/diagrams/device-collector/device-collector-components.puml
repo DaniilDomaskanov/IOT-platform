@@ -1,0 +1,49 @@
+@startuml
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Component.puml
+LAYOUT_LEFT_RIGHT()
+
+Person_Ext(client, "Device Producer")
+
+Container_Boundary(device_collector_svc, "Device Collector Service (:8093)") {
+
+  Component(mapper, "MapStruct mappers", "MapStruct", "DTO ↔ Entity")
+
+  Component(device_service, "DeviceService", "Business logic", "Получение событий из топика device-id-topic о новых и изменённых устройствах")
+  Component(dlt_service, "DltService", "Business logic", "Отправка информации об устройствах в dlt-topic если произойдет ошибка сохранения/шардинга")
+
+  Component(kafka_listener, "Kafka Listener", "Слушатель Kafka топика device-id-topic")
+  Component(deserializer, "KafkaAvroDeserializer", "Business logic", "Определение нужной Avro схемы и десериализация сообщения")
+
+  Component(postgres_service, "PostgresService", "Business logic", "Валидация, cохранение информации о новых и изменённых устройствах из Kafka в PostgreSQL, используя шардирование через Apache ShardingSphere")
+  Component(shardingSphere_JDBC, "ShardingSphere JDBC", "Sharded JDBC", "Работа с шардированной базой данных PostgreSQL")
+  Component(repo, "PostgresRepository", "Apache ShardingSphere", "Доступ к шардированной БД")
+
+  Component(metrics, "BusinessMetricAspect + Micrometer", "Observability", "Количество успешно обработанных сообщений, Количество сообщений с ошибкой /actuator/prometheus")
+  Component(otel, "OpenTelemetry SDK", "OTLP exporter", "Трейсы")
+}
+
+SystemDb_Ext(kafka_cluster, "Kafka Cluster", "device-id-topic, dlt топики")
+SystemDb_Ext(postgres_cluster, "Postgres Cluster", "Хранение информации о новых и изменённых устройствах")
+System_Ext(schema_registry, "Schema Registry", "Управляет Avro схемами Kafka топиков")
+System_Ext(prom, "Prometheus", "Метрики :9090")
+System_Ext(tempo, "Tempo", "Трейсы :3200")
+System_Ext(nexus, "Nexus", "Maven snapshots :8081")
+
+Rel(client, kafka_cluster, "Отправка в топик device-id-topic cообщений о новых и изменённых устройствах", "HTTP/REST")
+Rel(kafka_listener, kafka_cluster, "Получение cообщений из топика device-id-topic")
+Rel(deserializer, schema_registry, "Получает из Schema registry актуальные avro схемы")
+Rel(device_service, postgres_service, "Coхранение событий из топика device-id-topic в PostgreSQL")
+Rel(device_service, kafka_listener, "Получает событие из топика device-id-topic через KafkaListener")
+Rel(deserializer, kafka_listener, "Десериализация device сообщений")
+Rel(device_service, dlt_service, "Отправляет события из топика device-id-topic в DLT Service для дальнейшей обработки, если произойдет сбой в PostgresService")
+Rel(mapper, postgres_service, "Маппинг DTO/Entity")
+Rel(dlt_service, kafka_cluster, "Отправляет информацию об устройствах в топик dlt-topic, если произойдет сбой в PostgresService")
+Rel(schema_registry, kafka_cluster, "Подключается к брокеру")
+Rel(postgres_service, repo, "JPA")
+Rel(repo, shardingSphere_JDBC, "JDBC")
+Rel(shardingSphere_JDBC, postgres_cluster, "Sharded JDBC")
+Rel(device_collector_svc, prom, "Micrometer scrape /actuator/prometheus")
+Rel(device_collector_svc, tempo, "OTLP traces")
+Rel(device_collector_svc, nexus, "Publish avro schemas")
+
+@enduml

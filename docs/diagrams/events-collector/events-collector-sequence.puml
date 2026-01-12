@@ -1,0 +1,26 @@
+@startuml
+actor KafkaBroker
+participant "Event Service" as ES
+participant "Device Service" as DS
+participant "Cassandra Service" as CS
+participant "AvroDeserializer" as AVRO
+participant "InMemoryCacheService" as InMemCache
+participant "Cassandra" as DB
+participant "KafkaProducer" as KP
+
+KafkaBroker -> ES : событие в Avro (DeviceEvent)
+ES -> AVRO : десериализация Avro
+AVRO --> ES : DeviceEvent DTO
+ES -> CS: сохранить событие в Cassandra DB
+ES -> DS: отправка события для отправки его в топик "device-id-topic"
+DS -> InMemCache: получения информации о существовании deviceId в кэше
+InMemCache --> DS: результат проверки deviceId в кэше
+alt deviceId есть в in-memory кэше
+    DS -> DS : игнорировать дубликат
+else deviceId нету в in-memory
+    DS -> InMemCache : сохранить deviceId в кэше
+    DS -> KP : отправить deviceId в "device-id-topic"
+    KP --> KafkaBroker : produce deviceId
+end
+
+@enduml

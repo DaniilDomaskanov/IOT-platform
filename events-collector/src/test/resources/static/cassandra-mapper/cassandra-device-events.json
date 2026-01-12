@@ -1,0 +1,16 @@
+[
+  {
+    "deviceId": "device1",
+    "timestamp": 11213,
+    "eventId": "device1IFDSFSFG",
+    "type": "Android",
+    "payload": "Running Os...."
+  },
+  {
+    "deviceId": "device1",
+    "timestamp": 11215,
+    "eventId": "device1IFDSFFSD",
+    "type": "Android",
+    "payload": "Closing Dota 2"
+  }
+]

@@ -1,0 +1,698 @@
+x-postgres-common:
+  &postgres-common
+  image: postgres:14-alpine
+  user: postgres
+  restart: always
+  healthcheck:
+    test: 'pg_isready -U user --dbname=postgres'
+    interval: 10s
+    timeout: 5s
+    retries: 5
+
+services:
+  postgres-commands:
+    image: postgres:14-alpine
+    container_name: postgres-commands
+    restart: unless-stopped
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-commands-data:/var/lib/postgresql/data
+    environment:
+      POSTGRES_USER: ${POSTGRES_COMMANDS_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_COMMANDS_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_COMMANDS_DB}
+    healthcheck:
+      test: [ "CMD", "pg_isready", "-U", "${POSTGRES_COMMANDS_USER}", "-d", "${POSTGRES_COMMANDS_DB}" ]
+      interval: 10s
+      retries: 5
+    networks:
+      - iot-platform-net
+
+  postgres-devices-1-primary:
+    image: postgres:14-alpine
+    restart: unless-stopped
+    container_name: postgres-devices-1-primary
+    ports:
+      - "5432:5432"
+    volumes:
+      - ./infra/database/postgres/device_collector_schema.sql:/docker-entrypoint-initdb.d/00_init.sql
+      - postgres-devices-1-primary:/var/lib/postgresql/data
+    environment:
+      POSTGRES_USER: ${POSTGRES_DEVICES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_DEVICES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DEVICES_DB_MASTER_01}
+      POSTGRES_HOST_AUTH_METHOD: ${POSTGRES_HOST_AUTH_METHOD}
+      POSTGRES_INITDB_ARGS: ${POSTGRES_INITDB_ARGS}
+    healthcheck:
+      test: [ "CMD", "pg_isready", "-U", "${POSTGRES_DEVICES_USER}", "-d", "${POSTGRES_DEVICES_DB_MASTER_01}" ]
+      interval: 10s
+      retries: 5
+    networks:
+      - iot-platform-net
+    command: |
+      postgres 
+      -c wal_level=replica 
+      -c hot_standby=on 
+      -c max_wal_senders=10 
+      -c max_replication_slots=10 
+      -c hot_standby_feedback=on
+
+  postgres-devices-1-replica:
+    image: postgres:14-alpine
+    restart: unless-stopped
+    container_name: postgres-devices-1-replica
+    user: postgres
+    ports:
+      - "5433:5432"
+    environment:
+      POSTGRES_USER: ${POSTGRES_DEVICES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_DEVICES_PASSWORD}
+      PGUSER: ${POSTGRES_DEVICES_DB_01_REPLICA_USER}
+      PGPASSWORD: ${POSTGRES_DEVICES_DB_01_REPLICA_PASSWORD}
+    healthcheck:
+      test: [ "CMD", "pg_isready", "-U", "${POSTGRES_DEVICES_USER}", "-d", "${POSTGRES_DEVICES_DB_MASTER_01}" ]
+      interval: 10s
+      retries: 5
+    networks:
+      - iot-platform-net
+    command: |
+      bash -c "
+      until pg_basebackup --pgdata=/var/lib/postgresql/data -R --slot=replication_slot --host=postgres-devices-1-primary --port=5432
+      do
+      echo 'Waiting for primary to connect...'
+      sleep 1s
+      done
+      echo 'Backup done, starting replica...'
+      chmod 0700 /var/lib/postgresql/data
+      postgres
+      "
+    depends_on:
+      - postgres-devices-1-primary
+
+  postgres-devices-2-primary:
+    image: postgres:14-alpine
+    restart: unless-stopped
+    container_name: postgres-devices-2-primary
+    ports:
+      - "5434:5432"
+    volumes:
+      - ./infra/database/postgres/device_collector_schema.sql:/docker-entrypoint-initdb.d/00_init.sql
+      - postgres-devices-2-primary:/var/lib/postgresql/data
+    environment:
+      POSTGRES_USER: ${POSTGRES_DEVICES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_DEVICES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DEVICES_DB_MASTER_02}
+      POSTGRES_HOST_AUTH_METHOD: ${POSTGRES_HOST_AUTH_METHOD}
+      POSTGRES_INITDB_ARGS: ${POSTGRES_INITDB_ARGS}
+    healthcheck:
+      test: [ "CMD", "pg_isready", "-U", "${POSTGRES_DEVICES_USER}", "-d", "${POSTGRES_DEVICES_DB_MASTER_02}" ]
+      interval: 10s
+      retries: 5
+    networks:
+      - iot-platform-net
+    command: |
+      postgres 
+      -c wal_level=replica 
+      -c hot_standby=on 
+      -c max_wal_senders=10 
+      -c max_replication_slots=10 
+      -c hot_standby_feedback=on
+
+  postgres-devices-2-replica:
+    image: postgres:14-alpine
+    restart: unless-stopped
+    container_name: postgres-devices-2-replica
+    user: postgres
+    ports:
+      - "5435:5432"
+    environment:
+      POSTGRES_USER: ${POSTGRES_DEVICES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_DEVICES_PASSWORD}
+      PGUSER: ${POSTGRES_DEVICES_DB_02_REPLICA_USER}
+      PGPASSWORD: ${POSTGRES_DEVICES_DB_02_REPLICA_PASSWORD}
+    healthcheck:
+      test: [ "CMD", "pg_isready", "-U", "${POSTGRES_DEVICES_USER}", "-d", "${POSTGRES_DEVICES_DB_MASTER_02}" ]
+      interval: 10s
+      retries: 5
+    networks:
+      - iot-platform-net
+    command: |
+      bash -c "
+      until pg_basebackup --pgdata=/var/lib/postgresql/data -R --slot=replication_slot --host=postgres-devices-2-primary --port=5432
+      do
+      echo 'Waiting for primary to connect...'
+      sleep 1s
+      done
+      echo 'Backup done, starting replica...'
+      chmod 0700 /var/lib/postgresql/data
+      postgres
+      "
+    depends_on:
+      - postgres-devices-2-primary
+
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.5.0
+    container_name: zookeeper
+    restart: unless-stopped
+    environment:
+      ZOOKEEPER_CLIENT_PORT: ${ZOOKEEPER_CLIENT_PORT}
+    networks:
+      - iot-platform-net
+    healthcheck:
+      test: [ "CMD", "echo", "ruok", "|", "nc", "localhost", "2181", "|", "grep", "imok" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  kafka1:
+    image: confluentinc/cp-kafka:7.5.0
+    container_name: kafka1
+    hostname: kafka1
+    restart: unless-stopped
+    ports:
+      - "9092:9092"
+    volumes:
+      - kafka1-data:/var/lib/kafka/data
+    environment:
+      KAFKA_BROKER_ID: ${KAFKA1_BROKER_ID}
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka1:29092,PLAINTEXT_HOST://localhost:9092
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+    healthcheck:
+      test: [ "CMD", "kafka-topics", "--bootstrap-server", "localhost:9092", "--list" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    depends_on:
+      zookeeper:
+        condition: service_healthy
+    networks:
+      - iot-platform-net
+
+  kafka2:
+    image: confluentinc/cp-kafka:7.5.0
+    container_name: kafka2
+    hostname: kafka2
+    restart: unless-stopped
+    ports:
+      - "9093:9093"
+    volumes:
+      - kafka2-data:/var/lib/kafka/data
+    environment:
+      KAFKA_BROKER_ID: ${KAFKA2_BROKER_ID}
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:${ZOOKEEPER_CLIENT_PORT}
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka2:29093,PLAINTEXT_HOST://localhost:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+    healthcheck:
+      test: [ "CMD", "kafka-topics", "--bootstrap-server", "localhost:9093", "--list" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    depends_on:
+      zookeeper:
+        condition: service_healthy
+    networks:
+        - iot-platform-net
+
+  kafka3:
+    image: confluentinc/cp-kafka:7.5.0
+    container_name: kafka3
+    hostname: kafka3
+    restart: unless-stopped
+    ports:
+      - "9094:9094"
+    volumes:
+      - kafka3-data:/var/lib/kafka/data
+    environment:
+      KAFKA_BROKER_ID: ${KAFKA3_BROKER_ID}
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:${ZOOKEEPER_CLIENT_PORT}
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka3:29094,PLAINTEXT_HOST://localhost:9094
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+    healthcheck:
+      test: [ "CMD", "kafka-topics", "--bootstrap-server", "localhost:9094", "--list" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    depends_on:
+      zookeeper:
+        condition: service_healthy
+    networks:
+      - iot-platform-net
+  schema-registry:
+    image: confluentinc/cp-schema-registry:7.5.0
+    container_name: schema-registry
+    restart: unless-stopped
+    ports:
+      - "8081:8081"
+    volumes:
+      - schema-registry-data:/etc/schema-registry
+    environment:
+      SCHEMA_REGISTRY_KAFKASTORE_BOOTSTRAP_SERVERS: PLAINTEXT://kafka1:29092
+      SCHEMA_REGISTRY_HOST_NAME: schema-registry
+    depends_on:
+      kafka1:
+        condition: service_healthy
+      zookeeper:
+        condition: service_healthy
+    networks:
+      - iot-platform-net
+    healthcheck:
+      test: [ "CMD", "curl", "-f", "http://localhost:8081/subjects" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+  cassandra-load-keyspace:
+    container_name: cassandra-load-keyspace
+    image: cassandra:4.1.3
+    networks:
+      - iot-platform-net
+    depends_on:
+      cassandra-1:
+        condition: service_healthy
+    volumes:
+      - ./infra/database/cassandra/events_collector_schema.cql:/schema.cql
+    command: /bin/bash -c "echo loading cassandra-1 keyspace && cqlsh cassandra-1 -f /schema.cql"
+  cassandra-1:
+    image: cassandra:4.1.3
+    container_name: cassandra-1
+    hostname: cassandra-1
+    ports:
+      - "7001:7000"
+      - "9042:9042"
+    networks:
+      - iot-platform-net
+    environment:
+      - CASSANDRA_START_RPC=${CASSANDRA1_START_RPC}
+      - CASSANDRA_RPC_ADDRESS=${CASSANDRA1_RPC_ADDRESS}
+      - CASSANDRA_LISTEN_ADDRESS=auto
+      - CASSANDRA_CLUSTER_NAME=${CASSANDRA_CLUSTER_NAME}
+      - CASSANDRA_ENDPOINT_SNITCH=GossipingPropertyFileSnitch
+      - CASSANDRA_DC=${CASSANDRA_DATACENTER_NAME}
+      - CASSANDRA_SEEDS=cassandra-1,cassandra-2,cassandra-3
+    volumes:
+      - cassandra1-data:/var/lib/cassandra:rw
+    healthcheck:
+      test: [ "CMD-SHELL", "nodetool status && cqlsh -e 'DESCRIBE keyspaces'" ]
+      interval: 2m
+      start_period: 2m
+      timeout: 10s
+      retries: 3
+  cassandra-2:
+    image: cassandra:4.1.3
+    container_name: cassandra-2
+    hostname: cassandra-2
+    ports:
+      - "9043:9042"
+    networks:
+      - iot-platform-net
+    environment:
+      - CASSANDRA_START_RPC=${CASSANDRA2_START_RPC}
+      - CASSANDRA_RPC_ADDRESS=${CASSANDRA2_RPC_ADDRESS}
+      - CASSANDRA_LISTEN_ADDRESS=auto
+      - CASSANDRA_CLUSTER_NAME=${CASSANDRA_CLUSTER_NAME}
+      - CASSANDRA_ENDPOINT_SNITCH=GossipingPropertyFileSnitch
+      - CASSANDRA_DC=${CASSANDRA_DATACENTER_NAME}
+      - CASSANDRA_SEEDS=cassandra-2,cassandra-1,cassandra-3
+    depends_on:
+      cassandra-1:
+        condition: service_healthy
+    volumes:
+      - cassandra2-data:/var/lib/cassandra:rw
+    healthcheck:
+      test: [ "CMD-SHELL", "nodetool status" ]
+      interval: 2m
+      start_period: 2m
+      timeout: 10s
+      retries: 3
+
+  cassandra-3:
+    image: cassandra:4.1.3
+    container_name: cassandra-3
+    hostname: cassandra-3
+    ports:
+      - "9044:9042"
+    networks:
+      - iot-platform-net
+    environment:
+      - CASSANDRA_START_RPC=${CASSANDRA3_START_RPC}
+      - CASSANDRA_RPC_ADDRESS=${CASSANDRA3_RPC_ADDRESS}
+      - CASSANDRA_LISTEN_ADDRESS=auto
+      - CASSANDRA_CLUSTER_NAME=${CASSANDRA_CLUSTER_NAME}
+      - CASSANDRA_ENDPOINT_SNITCH=GossipingPropertyFileSnitch
+      - CASSANDRA_DC=${CASSANDRA_DATACENTER_NAME}
+      - CASSANDRA_SEEDS=cassandra-3,cassandra-1,cassandra-2
+    depends_on:
+      cassandra-1:
+        condition: service_healthy
+      cassandra-2:
+        condition: service_healthy
+    volumes:
+      - cassandra3-data:/var/lib/cassandra:rw
+    healthcheck:
+      test: [ "CMD-SHELL", "nodetool status" ]
+      interval: 2m
+      start_period: 2m
+      timeout: 10s
+      retries: 3
+
+  redis:
+    image: redis:7-alpine
+    container_name: redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    command: redis-server --requirepass ${REDIS_PASSWORD}
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+    networks:
+      - iot-platform-net
+    healthcheck:
+      test: [ "CMD", "redis-cli", "-a", "${REDIS_PASSWORD}", "ping" ]
+      interval: 5s
+      retries: 5
+  minio:
+    image: minio/minio:latest
+    container_name: minio
+    restart: unless-stopped
+    ports:
+      - "9000:9000"
+      - "9001:9001"  # 9001 для веб-консоли MinIO
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+    command: server /data --console-address ":9001"
+    volumes:
+      - minio-data:/data
+    networks:
+      - iot-platform-net
+    healthcheck:
+      test: [ "CMD", "curl", "-f", "http://localhost:9000/minio/health/live" ]
+      interval: 30s
+      retries: 3
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.2
+    container_name: keycloak
+    restart: unless-stopped
+    depends_on:
+      postgres-devices-1-primary:
+        condition: service_healthy
+    ports:
+      - "9091:8080"
+    environment:
+      KEYCLOAK_ADMIN: ${KEYCLOAK_ADMIN}
+      KEYCLOAK_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD}
+      KC_DB: postgres
+      KC_DB_URL_HOST: postgres-devices-1-primary
+      KC_DB_USERNAME: ${POSTGRES_DEVICES_USER}
+      KC_DB_PASSWORD: ${POSTGRES_DEVICES_PASSWORD}
+      KC_DB_URL_DATABASE: ${POSTGRES_DEVICES_DB_MASTER_01}
+      KC_HEALTH_ENABLED: true
+      KC_HOSTNAME: "localhost"
+    command: start-dev
+    networks:
+      - iot-platform-net
+    healthcheck:
+      test: ["CMD-SHELL", "exec 3<> /dev/tcp/127.0.0.1/9000; echo -e 'GET /health/ready HTTP/1.1\\r\\nhost: http://localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3; if [ $? -eq 0 ]; then echo 'Healthcheck Successful'; exit 0; else echo 'Healthcheck Failed'; exit 1; fi;"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+  camunda:
+    image: camunda/camunda-bpm-platform:latest
+    container_name: camunda
+    restart: unless-stopped
+    depends_on:
+      postgres-devices-1-primary:
+        condition: service_healthy
+    ports:
+      - "7088:8080"
+    environment:
+      DB_DRIVER: org.postgresql.Driver
+      DB_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DEVICES_DB_MASTER_01}
+      DB_USERNAME: ${POSTGRES_DEVICES_USER}
+      DB_PASSWORD: ${POSTGRES_DEVICES_PASSWORD}
+    networks:
+      - iot-platform-net
+    healthcheck:
+      test: [ "CMD", "curl", "-f", "http://localhost:8080/camunda-welcome/index.html" ]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: prometheus
+    ports:
+      - "9090:9090"
+    networks:
+      - iot-platform-net
+    volumes:
+      - ./infra/monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml
+      - ./infra/monitoring/prometheus/alert.rules.yml:/etc/prometheus/alert.rules.yml
+    healthcheck:
+      test: [ "CMD", "wget", "--spider", "-q", "http://localhost:9090/-/ready" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+  grafana:
+    image: grafana/grafana-oss:latest
+    container_name: grafana
+    ports:
+      - "3000:3000"
+    environment:
+      - GF_SECURITY_ADMIN_USER=${GRAFANA_ADMIN_USER}
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD}
+    depends_on:
+      prometheus:
+        condition: service_healthy
+    networks:
+      - iot-platform-net
+    volumes:
+      - ./infra/grafana/dashboard.yaml:/etc/grafana/provisioning/dashboards/main.yaml
+      - ./infra/grafana/dashboards:/var/lib/grafana/dashboards
+      - grafana-data:/var/lib/grafana
+    healthcheck:
+      test: [ "CMD", "wget", "--spider", "-q", "http://localhost:3000/api/health" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+  loki:
+    image: grafana/loki:2.9.2
+    container_name: loki
+    ports:
+      - "3100:3100"
+    command: -config.file=/etc/loki/loki-config.yaml
+    user: "root"
+    volumes:
+      - ./infra/monitoring/loki/loki-config.yaml:/etc/loki/loki-config.yaml:ro
+      - loki-chunks:/tmp/loki/chunks
+      - loki-index:/tmp/loki/index
+      - loki-rules:/tmp/loki/rules
+    networks:
+      - iot-platform-net
+  tempo:
+    image: grafana/tempo:latest
+    container_name: tempo
+    restart: unless-stopped
+    command: [ "-config.file=/etc/tempo/tempo.yaml" ]
+    volumes:
+      - ./infra/monitoring/tempo/tempo.yaml:/etc/tempo/tempo.yaml
+      - tempo-data:/var/tempo
+    depends_on:
+      - create-tempo-bucket
+    ports:
+      - "3200:3200"
+    networks:
+      - iot-platform-net
+  create-tempo-bucket:
+    image: minio/mc
+    container_name: create-tempo-bucket
+    entrypoint: >
+      /bin/sh -c "
+        sleep 10 && \
+        mc alias set minio http://minio:9000 minio_admin minio_pass && \
+        mc mb -p minio/tempo && \
+        mc anonymous set download minio/tempo
+      "
+    depends_on:
+      - minio
+    networks:
+      - iot-platform-net
+  alloy:
+    image: grafana/alloy:latest
+    container_name: alloy
+    user: root
+    ports:
+      - "9080:9080"
+      - "4317:4317"
+      - "4318:4318"
+    volumes:
+      - ./infra/monitoring/alloy/config.alloy:/etc/alloy/config.alloy:ro
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /var/log:/var/log:ro
+    environment:
+      GRAFANA_LOKI_URL: http://loki:3100/loki/api/v1/push
+    command:
+      - run
+      - --server.http.listen-addr=0.0.0.0:9080
+      - --storage.path=/var/lib/alloy/data
+      - /etc/alloy/config.alloy
+    networks:
+      - iot-platform-net
+  postgres-commands-exporter:
+    image: prometheuscommunity/postgres-exporter
+    container_name: postgres-commands-exporter
+    ports:
+      - "9187:9187"
+    environment:
+      DATA_SOURCE_NAME: "postgresql://${POSTGRES_COMMANDS_USER}:${POSTGRES_COMMANDS_PASSWORD}@postgres-commands:5432/${POSTGRES_COMMANDS_DB}?sslmode=disable"
+    depends_on:
+      postgres-commands:
+        condition: service_healthy
+    networks:
+      - iot-platform-net
+    healthcheck:
+      test: [ "CMD", "wget", "--spider", "-q", "http://localhost:9187/metrics" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  postgres-devices-exporter:
+    image: prometheuscommunity/postgres-exporter
+    container_name: postgres-devices-exporter
+    ports:
+      - "9188:9187"
+    environment:
+      DATA_SOURCE_NAME: "postgresql://${POSTGRES_DEVICES_USER}:${POSTGRES_DEVICES_PASSWORD}@postgres-devices-1-primary:5432/${POSTGRES_DEVICES_DB_MASTER_01}?sslmode=disable"
+    depends_on:
+      postgres-devices-1-primary:
+        condition: service_healthy
+    networks:
+      - iot-platform-net
+    healthcheck:
+      test: [ "CMD", "wget", "--spider", "-q", "http://localhost:9187/metrics" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  kafka-exporter:
+    image: danielqsj/kafka-exporter
+    container_name: kafka-exporter
+    ports:
+      - "9308:9308"
+    restart: unless-stopped
+    command:
+      - "--kafka.server=kafka1:29092"
+    depends_on:
+      kafka1:
+        condition: service_healthy
+    networks:
+      - iot-platform-net
+    healthcheck:
+      test: [ "CMD", "wget", "--spider", "-q", "http://localhost:9308/metrics" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  nexus:
+    image: sonatype/nexus3:3.76.0
+    container_name: nexus
+    ports:
+      - "8082:8081"
+    environment:
+      NEXUS_SECURITY_INITIAL_PASSWORD: admin
+      NEXUS_SECURITY_RANDOMPASSWORD: false
+    volumes:
+      - nexus-data:/nexus-data
+    healthcheck:
+      test: [ "CMD", "curl", "-f", "http://localhost:8081/service/rest/v1/status" ]
+      interval: 5s
+      timeout: 10s
+      retries: 30
+    networks:
+      - iot-platform-net
+
+  avro-schemas:
+    build:
+      context: ./avro-schemas
+      dockerfile: Dockerfile
+    container_name: avro-schemas
+    networks:
+      - iot-platform-net
+
+  events-collector:
+    build:
+      context: ./events-collector
+      dockerfile: Dockerfile
+    container_name: events-collector
+    networks:
+      - iot-platform-net
+    ports:
+      - "8092:8092"
+    working_dir: /app
+    env_file:
+      - ./events-collector/.env
+    depends_on:
+      kafka1:
+        condition: service_healthy
+      cassandra-1:
+        condition: service_healthy
+    healthcheck:
+      test: [ "CMD", "curl", "-i", "http://localhost:8092/actuator/health" ]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  device-collector:
+    build:
+      context: ./device-collector
+      dockerfile: Dockerfile
+    container_name: device-collector
+    networks:
+      - iot-platform-net
+    ports:
+      - "8093:8093"
+    working_dir: /app
+    env_file:
+      - ./device-collector/.env
+    depends_on:
+      kafka1:
+        condition: service_healthy
+      postgres-devices-1-primary:
+        condition: service_healthy
+      postgres-devices-2-primary:
+        condition: service_healthy
+    healthcheck:
+      test: [ "CMD", "curl", "-i", "http://localhost:8093/actuator/health" ]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+networks:
+  iot-platform-net:
+    driver: bridge
+
+volumes:
+  cassandra_data:
+  postgres-commands-data:
+  cassandra1-data:
+  cassandra2-data:
+  cassandra3-data:
+  postgres-devices-1-primary:
+  postgres-devices-2-primary:
+  nexus-data:
+  kafka1-data:
+  kafka2-data:
+  kafka3-data:
+  grafana-data:
+  schema-registry-data:
+  minio-data:
+  loki-chunks:
+  loki-index:
+  loki-rules:
+  tempo-data:
+

@@ -1,0 +1,9 @@
+{
+  "type" : "record",
+  "name" : "DeviceId",
+  "namespace" : "net.iotplatform.avro",
+  "fields" : [ {
+    "name" : "deviceId",
+    "type" : "string"
+  }]
+}

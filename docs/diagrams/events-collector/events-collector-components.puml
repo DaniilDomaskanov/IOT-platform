@@ -1,0 +1,48 @@
+@startuml
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Component.puml
+LAYOUT_LEFT_RIGHT()
+
+Person_Ext(client, "Event Producer")
+
+Container_Boundary(events_collector_svc, "Events Collector Service (:8092)") {
+
+  Component(device_service, "DeviceService", "Business logic", "Отправка в топик device-id-topic уникальные device-id")
+  Component(event_service, "EventService", "Business logic", "Обработка событий из топика events")
+  Component(kafka_listener, "Kafka Listener", "Слушатель Kafka топика events")
+  Component(deserializer, "KafkaAvroDeserializer", "Business logic", "Определение нужной Avro схемы и десериализация сообщения")
+  Component(in_memory_cache_service, "InMemoryCacheService", "Business logic", "Дедупликации уникальных идентификаторов устройств в кэше памяти")
+  Component(cassandra_service, "CassandraService", "Business logic", "Валидация, cохранение событий устройств из Kafka в Cassandra")
+  Component(repo, "CassandraRepository", "Spring Data JPA", "Доступ к БД")
+
+  Component(metrics, "Micrometer / Actuator", "Observability", "/actuator/prometheus")
+  Component(otel, "OpenTelemetry SDK", "OTLP exporter", "Трейсы")
+}
+
+SystemDb_Ext(cassandra_cluster, "Cassandra Cluster", "Хранение телеметрии.")
+SystemDb_Ext(kafka_cluster, "Kafka Cluster", "events, device-id топики")
+System_Ext(schema_registry, "Schema Registry", "Управляет Avro схемами Kafka топиков")
+System_Ext(prom, "Prometheus", "Метрики :9090")
+System_Ext(tempo, "Tempo", "Трейсы :3200")
+
+Rel(client, kafka_cluster, "Отправка в топик events cообщений о событиях устройств", "HTTP/REST")
+Rel(kafka_listener, kafka_cluster, "Получение cообщений из топика events")
+Rel(deserializer, schema_registry, "Получает из Schema registry актуальные avro схемы")
+Rel(event_service, cassandra_service, "Coхранение событий из топика events в Cassandra")
+Rel(event_service, kafka_listener, "Получает событие из топика events через KafkaListener")
+Rel(deserializer, kafka_listener, "Десериализация device event сообщений")
+Rel(event_service, device_service, "Отправляет события из топика events в Device Service для дальнейшей обработки")
+Rel(device_service, in_memory_cache_service, "Отправка и получение из кэша уникальных deviceId")
+Rel(device_service, kafka_cluster, "Отправляет уникальные deviceid в топик device-id-topic")
+Rel(schema_registry, kafka_cluster, "Подключается к брокеру")
+Rel(cassandra_service, repo, "JPA")
+Rel(repo, cassandra_cluster, "JDBC")
+Rel(events_collector_svc, prom, "Micrometer scrape /actuator/prometheus")
+Rel(events_collector_svc, tempo, "OTLP traces")
+
+
+@enduml
+
+подписывается на Kafka-топик events,
+получает события в формате Avro (валидация через Schema Registry),
+сохраняет события в Apache Cassandra для аналитики,
+публикует уникальные device_id в отдельный Kafka-топик device-id-topic.
